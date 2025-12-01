@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { FiCoffee, FiDollarSign, FiUsers, FiLogOut, FiUser, FiGift } from 'react-icons/fi';
+import { FiCoffee, FiDollarSign, FiUsers, FiLogOut, FiUser, FiGift, FiMenu } from 'react-icons/fi';
 
 const SidebarItem = ({ icon: Icon, label, to, active }) => (
   <Link to={to} className={`flex items-center gap-3 p-3 rounded-lg transition-all ${active ? 'bg-zohra-blue text-white font-bold' : 'hover:bg-white/5 text-gray-400'}`}>
@@ -30,6 +30,7 @@ export default ({ children }) => {
         <nav className="space-y-2 flex-1">
           <SidebarItem to="/" icon={FiCoffee} label="POS" active={loc.pathname === '/'} />
           <SidebarItem to="/employees" icon={FiUsers} label="Employees" active={loc.pathname === '/employees'} />
+          <SidebarItem to="/menu" icon={FiMenu} label="Menu" active={loc.pathname === '/menu'} />
           {canAccessPayroll && (
             <SidebarItem to="/payroll" icon={FiUser} label="Payroll" active={loc.pathname === '/payroll'} />
           )}

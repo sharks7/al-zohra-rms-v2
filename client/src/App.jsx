@@ -10,6 +10,7 @@ import Advances from './pages/Advances';
 import Inventory from './pages/Inventory';
 import Finance from './pages/Finance';
 import EmployeeManagement from './pages/EmployeeManagement';
+import MenuManagement from './pages/MenuManagement';
 
 function AppRoutes() {
   const { isAuthenticated } = useAuth();
@@ -25,6 +26,7 @@ function AppRoutes() {
               <Routes>
                 <Route path="/" element={<POS />} />
                 <Route path="employees" element={<EmployeeManagement />} />
+                <Route path="menu" element={<MenuManagement />} />
                 <Route path="payroll" element={<Payroll />} />
                 <Route path="advances" element={<Advances />} />
                 <Route path="inventory" element={<Inventory />} />

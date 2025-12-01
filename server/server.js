@@ -27,6 +27,50 @@ app.get('/api/menu', verifyToken, async (req, res) => {
     res.json(result.rows);
 });
 
+// Add menu item (Manager/Owner only)
+app.post('/api/menu', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { name, price, category } = req.body;
+    
+    if (!name || !price || !category) {
+        return res.status(400).json({ error: 'Name, price, and category are required' });
+    }
+    
+    if (parseFloat(price) <= 0) {
+        return res.status(400).json({ error: 'Price must be greater than 0' });
+    }
+    
+    try {
+        const result = await db.query(
+            'INSERT INTO menu_items (name, price, category) VALUES ($1, $2, $3) RETURNING *',
+            [name, parseFloat(price), category]
+        );
+        res.json(result.rows[0]);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Delete menu item (Owner only)
+app.delete('/api/menu/:id', verifyToken, checkRole(['owner']), async (req, res) => {
+    const { id } = req.params;
+    
+    try {
+        // Delete recipe ingredients first (foreign key constraint)
+        await db.query('DELETE FROM recipe_ingredients WHERE menu_item_id = $1', [id]);
+        
+        // Delete menu item
+        const result = await db.query('DELETE FROM menu_items WHERE id = $1 RETURNING *', [id]);
+        
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Menu item not found' });
+        }
+        
+        res.json({ success: true, message: 'Menu item deleted successfully' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/orders', verifyToken, async (req, res) => {
     const client = await db.query('BEGIN');
     try {
@@ -93,6 +137,23 @@ app.get('/api/payroll/advances', verifyToken, async (req, res) => {
     try {
         const result = await db.query(query);
         res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Delete advance (Owner only)
+app.delete('/api/payroll/advances/:id', verifyToken, checkRole(['owner']), async (req, res) => {
+    const { id } = req.params;
+    
+    try {
+        const result = await db.query('DELETE FROM salary_advances WHERE id = $1 RETURNING *', [id]);
+        
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Advance not found' });
+        }
+        
+        res.json({ success: true, message: 'Advance deleted successfully' });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -255,9 +316,216 @@ app.get('/api/finance/pnl', verifyToken, checkRole(['manager', 'owner']), async 
     }
 });
 
+// --- TRANSACTION MANAGEMENT (Manual entries) ---
+
+// Get all transactions for a period
+app.get('/api/finance/transactions', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { month, year } = req.query;
+    const currentDate = new Date();
+    const queryMonth = month ? parseInt(month) : currentDate.getMonth() + 1;
+    const queryYear = year ? parseInt(year) : currentDate.getFullYear();
+    
+    try {
+        const query = `
+            SELECT je.id, je.description, je.transaction_date,
+                   SUM(CASE WHEN ll.debit > 0 THEN ll.debit ELSE 0 END) as debit_total,
+                   SUM(CASE WHEN ll.credit > 0 THEN ll.credit ELSE 0 END) as credit_total,
+                   CASE 
+                       WHEN c.type = 'Revenue' THEN 'Revenue'
+                       WHEN c.type = 'Expense' THEN 'Expense'
+                       ELSE c.type
+                   END as transaction_type
+            FROM journal_entries je
+            LEFT JOIN ledger_lines ll ON je.id = ll.journal_entry_id
+            LEFT JOIN chart_of_accounts c ON ll.account_code = c.code
+            WHERE EXTRACT(MONTH FROM je.transaction_date) = $1 
+            AND EXTRACT(YEAR FROM je.transaction_date) = $2
+            GROUP BY je.id, je.description, je.transaction_date, c.type
+            ORDER BY je.transaction_date DESC
+        `;
+        const result = await db.query(query, [queryMonth, queryYear]);
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Add manual revenue entry (Manager/Owner only)
+app.post('/api/finance/revenue', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { description, amount } = req.body;
+    
+    if (!description || !amount || parseFloat(amount) <= 0) {
+        return res.status(400).json({ error: 'Valid description and positive amount required' });
+    }
+    
+    const client = await db.query('BEGIN');
+    try {
+        // Create journal entry
+        const jeRes = await db.query(
+            "INSERT INTO journal_entries (description) VALUES ($1) RETURNING id",
+            [description]
+        );
+        const jeId = jeRes.rows[0].id;
+        
+        // Debit Cash (Account 1000)
+        await db.query(
+            "INSERT INTO ledger_lines (journal_entry_id, account_code, debit) VALUES ($1, 1000, $2)",
+            [jeId, parseFloat(amount)]
+        );
+        
+        // Credit Revenue (Account 4000)
+        await db.query(
+            "INSERT INTO ledger_lines (journal_entry_id, account_code, credit) VALUES ($1, 4000, $2)",
+            [jeId, parseFloat(amount)]
+        );
+        
+        await db.query('COMMIT');
+        res.json({ success: true, message: 'Revenue entry added', jeId });
+    } catch (err) {
+        await db.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Add manual expense entry (Manager/Owner only)
+app.post('/api/finance/expense', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { description, amount } = req.body;
+    
+    if (!description || !amount || parseFloat(amount) <= 0) {
+        return res.status(400).json({ error: 'Valid description and positive amount required' });
+    }
+    
+    const client = await db.query('BEGIN');
+    try {
+        // Create journal entry
+        const jeRes = await db.query(
+            "INSERT INTO journal_entries (description) VALUES ($1) RETURNING id",
+            [description]
+        );
+        const jeId = jeRes.rows[0].id;
+        
+        // Debit Expense (Account 6000)
+        await db.query(
+            "INSERT INTO ledger_lines (journal_entry_id, account_code, debit) VALUES ($1, 6000, $2)",
+            [jeId, parseFloat(amount)]
+        );
+        
+        // Credit Cash (Account 1000)
+        await db.query(
+            "INSERT INTO ledger_lines (journal_entry_id, account_code, credit) VALUES ($1, 1000, $2)",
+            [jeId, parseFloat(amount)]
+        );
+        
+        await db.query('COMMIT');
+        res.json({ success: true, message: 'Expense entry added', jeId });
+    } catch (err) {
+        await db.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Delete transaction (Owner only)
+app.delete('/api/finance/transaction/:id', verifyToken, checkRole(['owner']), async (req, res) => {
+    const { id } = req.params;
+    
+    try {
+        // Delete ledger lines first
+        await db.query('DELETE FROM ledger_lines WHERE journal_entry_id = $1', [id]);
+        
+        // Delete journal entry
+        const result = await db.query('DELETE FROM journal_entries WHERE id = $1 RETURNING *', [id]);
+        
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Transaction not found' });
+        }
+        
+        res.json({ success: true, message: 'Transaction deleted' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Get all inventory items
 app.get('/api/inventory', verifyToken, async (req, res) => {
-    const result = await db.query('SELECT * FROM inventory_items');
-    res.json(result.rows);
+    try {
+        const result = await db.query('SELECT * FROM inventory_items ORDER BY name');
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Add inventory item (Manager/Owner only)
+app.post('/api/inventory', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { name, stock_qty, unit, unit_cost } = req.body;
+    
+    if (!name || stock_qty === undefined || !unit || unit_cost === undefined) {
+        return res.status(400).json({ error: 'All fields are required' });
+    }
+    
+    try {
+        const result = await db.query(
+            'INSERT INTO inventory_items (name, stock_qty, unit, unit_cost) VALUES ($1, $2, $3, $4) RETURNING *',
+            [name, parseFloat(stock_qty), unit, parseFloat(unit_cost)]
+        );
+        res.json(result.rows[0]);
+    } catch (err) {
+        if (err.code === '23505') {
+            res.status(400).json({ error: 'Item name already exists' });
+        } else {
+            res.status(500).json({ error: err.message });
+        }
+    }
+});
+
+// Update inventory item (Manager/Owner only)
+app.put('/api/inventory/:id', verifyToken, checkRole(['manager', 'owner']), async (req, res) => {
+    const { id } = req.params;
+    const { name, stock_qty, unit, unit_cost } = req.body;
+    
+    if (!name || stock_qty === undefined || !unit || unit_cost === undefined) {
+        return res.status(400).json({ error: 'All fields are required' });
+    }
+    
+    try {
+        const result = await db.query(
+            'UPDATE inventory_items SET name = $1, stock_qty = $2, unit = $3, unit_cost = $4 WHERE id = $5 RETURNING *',
+            [name, parseFloat(stock_qty), unit, parseFloat(unit_cost), id]
+        );
+        
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Item not found' });
+        }
+        
+        res.json(result.rows[0]);
+    } catch (err) {
+        if (err.code === '23505') {
+            res.status(400).json({ error: 'Item name already exists' });
+        } else {
+            res.status(500).json({ error: err.message });
+        }
+    }
+});
+
+// Delete inventory item (Owner only)
+app.delete('/api/inventory/:id', verifyToken, checkRole(['owner']), async (req, res) => {
+    const { id } = req.params;
+    
+    try {
+        // Delete recipe ingredients first (foreign key constraint)
+        await db.query('DELETE FROM recipe_ingredients WHERE inventory_item_id = $1', [id]);
+        
+        // Delete inventory item
+        const result = await db.query('DELETE FROM inventory_items WHERE id = $1 RETURNING *', [id]);
+        
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Item not found' });
+        }
+        
+        res.json({ success: true, message: 'Item deleted successfully' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
 });
 
 const PORT = 5000;
